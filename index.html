@@ -44,9 +44,14 @@ h2{margin:4px 0 8px}h4{margin:16px 0 4px}
 .mh{display:flex;justify-content:space-between;align-items:center;padding:4px 12px 8px;font-weight:600}
 .f{display:block;margin:10px 0 0;color:var(--hint);font-size:13px}
 .f input,.f select,.f textarea,#newOrg{display:block;width:100%;margin-top:4px;padding:10px;border:0;border-radius:10px;background:var(--sec);color:var(--tx);font:inherit}
+#bar{position:fixed;top:0;left:0;right:0;height:3px;background:var(--btn);transform:scaleX(0);opacity:0;z-index:50;pointer-events:none}
+body.loading #bar{opacity:1;animation:ld 1.1s ease-in-out infinite}
+@keyframes ld{0%{transform:scaleX(0);transform-origin:left}50%{transform:scaleX(1);transform-origin:left}51%{transform:scaleX(1);transform-origin:right}100%{transform:scaleX(0);transform-origin:right}}
+body.loading #app button,body.loading #app .card,body.loading #app .d,body.loading #app .lnk{pointer-events:none;opacity:.55}
 </style>
 </head>
 <body>
+<div id="bar"></div>
 <div id="app"><p class="pad m">Загрузка…</p></div>
 <script src="config.js"></script>
 <script>
@@ -76,7 +81,8 @@ const DOW = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
 const S = { me:null, dirs:[], events:[], past:[], pastLoaded:false, dir:'all', view:'list', scope:'upcoming',
             m:new Date(), day:null, cur:null, det:null, plus:false, settings:false, draft:null, form:null, users:[], chats:[], orgScr:false, orgs:[] };
 
-async function api(action, payload = {}) {
+let pending = 0;
+async function rawApi(action, payload = {}) {
   let r, txt;
   try {
     r = await fetch(API_URL, { method:'POST', headers:{'Content-Type':'text/plain'},
@@ -90,6 +96,15 @@ async function api(action, payload = {}) {
   catch (e) { throw new Error('HTTP ' + r.status + ', ответ: ' + txt.slice(0, 150)); }
   if (!j.ok) throw new Error(j.error || 'сервер ответил без текста ошибки: ' + txt.slice(0, 150));
   return j.data;
+}
+async function api(action, payload = {}, quiet = false) {
+  if (!quiet) { pending++; document.body.classList.add('loading'); }
+  try { return await rawApi(action, payload); }
+  finally { if (!quiet && --pending === 0) document.body.classList.remove('loading'); }
+}
+async function busy(k, fn) {
+  S.busy = k; render();
+  try { await fn(); } finally { S.busy = ''; render(); }
 }
 async function run(fn) {
   try { await fn(); } catch (e) { tg.showAlert(ERR[e.message] || 'Ошибка: ' + e.message); }
@@ -118,17 +133,23 @@ function daysOf(e) {
 /* ---------- данные ---------- */
 const dName = id => (S.dirs.find(d => d.id === id) || {}).name || id;
 const flt = a => a.filter(e => S.dir === 'all' || e.direction === S.dir);
-async function load() {
-  S.events = await api('getEvents', {});
-  if (S.pastLoaded) S.past = await api('getEvents', { scope:'past' });
-  render();
+async function load(quiet) {
+  const ev = await api('getEvents', {}, quiet);
+  const past = S.pastLoaded ? await api('getEvents', { scope:'past' }, quiet) : S.past;
+  const sig = JSON.stringify([ev, past]);
+  if (quiet && sig === S.sigL) return;
+  S.sigL = sig; S.events = ev; S.past = past; render();
 }
 async function ensurePast() {
   if (!S.pastLoaded) { S.past = await api('getEvents', { scope:'past' }); S.pastLoaded = true; }
 }
-async function openDet() {
-  S.det = await api('getEvent', { id:S.cur });
-  S.plus = !!(S.det.my && S.det.my.plusOne);
+async function openDet(quiet) {
+  const id = S.cur, d = await api('getEvent', { id }, quiet);
+  if (S.cur !== id) return; // пока грузилось, ушли на другой экран
+  const sig = JSON.stringify(d);
+  if (quiet && sig === S.sigD) return;
+  S.sigD = sig; S.det = d;
+  if (!quiet) S.plus = !!(d.my && d.my.plusOne);
   render();
 }
 
@@ -198,7 +219,7 @@ function detail() {
   else if (e.over) h += '<p class="m">Событие уже прошло</p>';
   else {
     h += '<div class="rs">' + [['going','Иду'],['maybe','Возможно'],['no','Не иду']]
-      .map(([s, n]) => `<button class="${my === s || (s === 'going' && my === 'waitlist') ? 'on' : ''}" data-a="rsvp" data-v="${s}">${n}</button>`).join('') + '</div>';
+      .map(([s, n]) => `<button class="${my === s || (s === 'going' && my === 'waitlist') ? 'on' : ''}" data-a="rsvp" data-v="${s}">${S.busy === s ? '⏳' : n}</button>`).join('') + '</div>';
     if (e.allowPlusOne) h += `<label class="row"><input type="checkbox" data-a="plus" ${S.plus ? 'checked' : ''}> Приду с +1</label>`;
     if (my === 'waitlist') h += '<p class="m">Мест нет — вы в листе ожидания.</p>';
   }
@@ -219,7 +240,7 @@ function settings() {
     <h4>Напоминания</h4>
     ${[['none','Не напоминать'],['day','За сутки'],['hour','За час'],['both','За сутки и за час']]
       .map(([v, n]) => `<label class="row"><input type="radio" name="r" data-a="rem" data-v="${v}" ${D.rem === v ? 'checked' : ''}> ${n}</label>`).join('')}
-    <button class="main" data-a="save">Сохранить</button></div>`;
+    <button class="main" data-a="save">${S.busy === 'save' ? 'Сохраняю…' : 'Сохранить'}</button></div>`;
 }
 
 function form() {
@@ -236,7 +257,7 @@ function form() {
   <label class="f">Видимость<select data-f="visibility">${opt('public', 'Для всех участников')}${opt('private', 'Закрытое')}</select></label>
   ${F.visibility === 'private' ? '<h4>Кто видит событие</h4>' + S.users.map(u => `<label class="row"><input type="checkbox" data-a="person" data-v="${esc(u.id)}" ${F.allowed.has(u.id) ? 'checked' : ''}> ${esc(u.name)}${u.username ? ' @' + esc(u.username) : ''}</label>`).join('') : ''}
   ${F.visibility === 'public' && S.chats.length ? '<h4>Опубликовать в чаты</h4><div class="m">Анонс и опрос; в каналах — только анонс, запись там через приложение.</div>' + S.chats.map(c => F.posted.includes(c.id) ? `<div class="row m">✓ ${esc(c.title)} — уже опубликовано</div>` : `<label class="row"><input type="checkbox" data-a="chat" data-v="${esc(c.id)}" ${F.chats.has(c.id) ? 'checked' : ''}> ${esc(c.title)}</label>`).join('') : ''}
-  <button class="main" data-a="saveEv">Сохранить</button></div>`;
+  <button class="main" data-a="saveEv">${S.busy === 'saveEv' ? 'Сохраняю…' : 'Сохранить'}</button></div>`;
 }
 function orgView() {
   const have = new Set(S.orgs.map(o => o.id));
@@ -266,18 +287,18 @@ function startSettings() {
   S.settings = true; render();
 }
 async function doRsvp(status) {
-  await run(async () => {
+  await run(() => busy(status, async () => {
     const r = await api('rsvp', { eventId:S.cur, status, plusOne:S.plus && status === 'going' });
     if (r.note === 'waitlisted') tg.showAlert('Мест нет — вы в листе ожидания. Если место освободится, вы автоматически окажетесь в списке идущих.');
     if (r.note === 'plus_one_no_room') tg.showAlert('Для +1 мест нет — запись без +1 сохранена.');
     await Promise.all([openDet(), load()]);
-  });
+  }));
 }
 const ACT = {
   tab: async v => { S.view = v; if (v === 'month') await run(ensurePast); render(); },
   dir: v => { S.dir = v; render(); },
   scope: async () => { S.scope = S.scope === 'past' ? 'upcoming' : 'past'; if (S.scope === 'past') await run(ensurePast); render(); },
-  open: v => { S.cur = v; S.det = null; render(); window.scrollTo(0, 0); run(openDet); },
+  open: v => { S.cur = v; S.det = null; S.sigD = ''; render(); window.scrollTo(0, 0); run(openDet); },
   day: v => { S.day = S.day === v ? null : v; render(); },
   mon: v => { S.m = new Date(S.m.getFullYear(), S.m.getMonth() + (+v), 1); S.day = null; render(); },
   rsvp: v => doRsvp(v),
@@ -300,12 +321,12 @@ const ACT = {
   }),
   chat: v => { S.form.chats.has(v) ? S.form.chats.delete(v) : S.form.chats.add(v); render(); },
   person: v => { S.form.allowed.has(v) ? S.form.allowed.delete(v) : S.form.allowed.add(v); render(); },
-  saveEv: () => run(async () => {
+  saveEv: () => run(() => busy('saveEv', async () => {
     const F = S.form;
     const ev = await api('saveEvent', { ...F, allowedIds:[...F.allowed], chats:[...F.chats], capacity:parseInt(F.capacity, 10) || 0 });
     if (ev.publishFailed && ev.publishFailed.length) tg.showAlert('Не удалось опубликовать в: ' + ev.publishFailed.join(', ') + '. Проверьте, что бот добавлен в чат (в канале — как администратор).');
     S.form = null; S.cur = ev.id; await load(); await openDet();
-  }),
+  })),
   cancel: () => tg.showConfirm('Отменить событие? Оно останется в календаре с пометкой «Отменено».', ok => ok && run(async () => {
     await api('cancelEvent', { id:S.cur }); await Promise.all([openDet(), load()]);
   })),
@@ -326,11 +347,11 @@ const ACT = {
   }),
   sub: v => { S.draft.subs.has(v) ? S.draft.subs.delete(v) : S.draft.subs.add(v); render(); },
   rem: v => { S.draft.rem = v; render(); },
-  save: () => run(async () => {
+  save: () => run(() => busy('save', async () => {
     await api('saveSettings', { subscriptions:[...S.draft.subs], reminders:S.draft.rem });
     try { tg.requestWriteAccess(); } catch (e) {}
     S.me = (await api('init')).me; S.settings = false; render();
-  }),
+  })),
 };
 app.addEventListener('click', e => {
   const l = e.target.closest('a[href]');
@@ -348,8 +369,14 @@ app.addEventListener('input', e => {
   if (f === 'visibility') render();
 });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && S.me && !S.settings && !S.form && !S.orgScr) { load(); if (S.cur) run(openDet); }
+  if (!document.hidden && S.me && !S.settings && !S.form && !S.orgScr) { load(true).catch(() => {}); if (S.cur) openDet(true).catch(() => {}); }
 });
+
+/* ---------- автообновление: раз в 20 секунд, пока приложение открыто ---------- */
+setInterval(() => {
+  if (document.hidden || !S.me || S.settings || S.form || S.orgScr || S.busy || pending) return;
+  if (S.cur) openDet(true).catch(() => {}); else load(true).catch(() => {});
+}, 20000);
 
 /* ---------- старт ---------- */
 (async () => {
