@@ -42,12 +42,14 @@ h2{margin:4px 0 8px}h4{margin:16px 0 4px}
 .cal .has::after{content:'';position:absolute;bottom:4px;left:50%;width:5px;height:5px;margin-left:-2.5px;border-radius:50%;background:var(--link)}
 .cal .sel.has::after{background:var(--btx)}
 .mh{display:flex;justify-content:space-between;align-items:center;padding:4px 12px 8px;font-weight:600}
+.f{display:block;margin:10px 0 0;color:var(--hint);font-size:13px}
+.f input,.f select,.f textarea,#newOrg{display:block;width:100%;margin-top:4px;padding:10px;border:0;border-radius:10px;background:var(--sec);color:var(--tx);font:inherit}
 </style>
 </head>
 <body>
 <div id="app"><p class="pad m">Загрузка…</p></div>
 <script>
-const API_URL = 'https://script.google.com/macros/s/AKfycby3CG_JUt5nmbVjiLcMpUJRJyJR_BskTlwPtG7l-n_lYK-e768JPTe5P9PPUZpmUBo/exec';
+const API_URL = 'ВСТАВЬТЕ_URL_WEB_APP_ИЗ_APPS_SCRIPT';
 
 const tg = window.Telegram.WebApp; tg.ready(); tg.expand();
 const app = document.getElementById('app');
@@ -58,19 +60,35 @@ const ERR = {
   not_found: 'Событие недоступно.',
   expired: 'Сессия устарела — закройте и откройте приложение заново.',
   bad_signature: 'Откройте приложение через бота в Telegram.',
+  forbidden: 'Недостаточно прав.',
+  forbidden_direction: 'Это направление вам недоступно.',
+  bad_title: 'Укажите название.',
+  bad_start: 'Укажите дату и время начала.',
+  bad_end: 'Окончание не может быть раньше начала.',
+  bad_url: 'Ссылка на карту должна начинаться с http:// или https://',
+  owner_is_main: 'Владельца нельзя понизить или убрать.',
+  cancelled: 'Событие отменено.',
 };
 const MON = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
 const MONN = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
 const DOW = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
 
 const S = { me:null, dirs:[], events:[], past:[], pastLoaded:false, dir:'all', view:'list', scope:'upcoming',
-            m:new Date(), day:null, cur:null, det:null, plus:false, settings:false, draft:null };
+            m:new Date(), day:null, cur:null, det:null, plus:false, settings:false, draft:null, form:null, users:[], orgScr:false, orgs:[] };
 
 async function api(action, payload = {}) {
-  const r = await fetch(API_URL, { method:'POST', headers:{'Content-Type':'text/plain'},
-    body: JSON.stringify({ action, initData: tg.initData, payload }) });
-  const j = await r.json();
-  if (!j.ok) throw new Error(j.error);
+  let r, txt;
+  try {
+    r = await fetch(API_URL, { method:'POST', headers:{'Content-Type':'text/plain'},
+      body: JSON.stringify({ action, initData: tg.initData, payload }) });
+    txt = await r.text();
+  } catch (e) {
+    throw new Error('сеть: ' + (e.name || '') + ' ' + (e.message || '(пусто)'));
+  }
+  let j;
+  try { j = JSON.parse(txt); }
+  catch (e) { throw new Error('HTTP ' + r.status + ', ответ: ' + txt.slice(0, 150)); }
+  if (!j.ok) throw new Error(j.error || 'сервер ответил без текста ошибки: ' + txt.slice(0, 150));
   return j.data;
 }
 async function run(fn) {
@@ -157,6 +175,7 @@ function main() {
   const tabs = `<div class="bar"><div class="tabs">
     <button class="${S.view === 'list' ? 'on' : ''}" data-a="tab" data-v="list">Список</button>
     <button class="${S.view === 'month' ? 'on' : ''}" data-a="tab" data-v="month">Календарь</button></div>
+    ${S.me.isOrganizer ? '<button class="ic" data-a="new">＋</button>' : ''}${S.me.isMain ? '<button class="ic" data-a="orgs">👥</button>' : ''}
     <button class="ic" data-a="settings">⚙</button></div>`;
   const chips = '<div class="chips">' + [['all','Все'], ...S.dirs.map(d => [d.id, d.name])]
     .map(([id, n]) => `<button class="chip ${S.dir === id ? 'on' : ''}" data-a="dir" data-v="${esc(id)}">${esc(n)}</button>`).join('') + '</div>';
@@ -188,7 +207,8 @@ function detail() {
     return l.length ? `<h4>${t} (${l.length})</h4><div>` + l.map(p =>
       (p.username ? `<a href="https://t.me/${esc(p.username)}">${esc(p.name)}</a>` : esc(p.name)) + (p.plusOne ? ' +1' : '')).join(', ') + '</div>' : '';
   };
-  return h + grp('going','Идут') + grp('maybe','Возможно') + grp('waitlist','Лист ожидания') + '</div>';
+  const mg = e.canEdit && e.status === 'active' ? '<div class="rs"><button data-a="edit">✏️ Изменить</button><button data-a="cancel">Отменить событие</button></div>' : '';
+  return h + grp('going','Идут') + grp('maybe','Возможно') + grp('waitlist','Лист ожидания') + mg + '</div>';
 }
 
 function settings() {
@@ -202,12 +222,39 @@ function settings() {
     <button class="main" data-a="save">Сохранить</button></div>`;
 }
 
+function form() {
+  const F = S.form, dirs = S.me.isMain ? S.dirs : S.dirs.filter(d => S.me.directions.includes(d.id));
+  const I = (f, label, type = 'text', extra = '') => `<label class="f">${label}<input type="${type}" data-f="${f}" value="${esc(F[f])}" ${extra}></label>`;
+  const opt = (v, n) => `<option value="${v}" ${F.visibility === v ? 'selected' : ''}>${n}</option>`;
+  return `<div class="pad"><h2>${F.id ? 'Изменить событие' : 'Новое событие'}</h2>
+  <label class="f">Направление<select data-f="direction">${dirs.map(d => `<option value="${esc(d.id)}" ${F.direction === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>
+  ${I('title', 'Название')}${I('start', 'Начало', 'datetime-local')}${I('end', 'Окончание (необязательно)', 'datetime-local')}
+  ${I('place', 'Место')}${I('placeUrl', 'Ссылка на карту (https://…)', 'url')}${I('price', 'Цена')}${I('contact', 'Контакт (@username)')}
+  <label class="f">Описание<textarea rows="4" data-f="description">${esc(F.description)}</textarea></label>
+  ${I('capacity', 'Лимит мест (0 — без лимита)', 'number', 'min="0"')}
+  <label class="row"><input type="checkbox" data-f="allowPlusOne" ${F.allowPlusOne ? 'checked' : ''}> Разрешить +1</label>
+  <label class="f">Видимость<select data-f="visibility">${opt('public', 'Для всех участников')}${opt('private', 'Закрытое')}</select></label>
+  ${F.visibility === 'private' ? '<h4>Кто видит событие</h4>' + S.users.map(u => `<label class="row"><input type="checkbox" data-a="person" data-v="${esc(u.id)}" ${F.allowed.has(u.id) ? 'checked' : ''}> ${esc(u.name)}${u.username ? ' @' + esc(u.username) : ''}</label>`).join('') : ''}
+  <button class="main" data-a="saveEv">Сохранить</button></div>`;
+}
+function orgView() {
+  const have = new Set(S.orgs.map(o => o.id));
+  return '<div class="pad"><h2>Организаторы</h2>' + S.orgs.map(o => `<div class="card" style="margin:0 0 10px;cursor:default"><div class="t">${esc(o.name || o.id)}</div>
+    <label class="row"><input type="checkbox" data-a="orgrole" data-v="${esc(o.id)}" ${o.role === 'main' ? 'checked' : ''}> Главный (все направления и права)</label>
+    ${o.role === 'main' ? '' : S.dirs.map(d => `<label class="row"><input type="checkbox" data-a="orgdir" data-v="${esc(o.id)}|${esc(d.id)}" ${o.directions.includes(d.id) ? 'checked' : ''}> ${esc(d.name)}</label>`).join('')}
+    <div class="lnk" data-a="orgdel" data-v="${esc(o.id)}">Убрать из организаторов</div></div>`).join('')
+  + `<h4>Добавить</h4><select id="newOrg"><option value="">— выберите человека —</option>${S.users.filter(u => !have.has(u.id)).map(u => `<option value="${esc(u.id)}">${esc(u.name)}${u.username ? ' @' + esc(u.username) : ''}</option>`).join('')}</select>
+  <button class="main" data-a="orgadd">Добавить</button><p class="m">В списке только те, кто хотя бы раз открывал приложение.</p></div>`;
+}
 function render() {
-  app.innerHTML = S.settings ? settings() : S.cur ? detail() : main();
-  (S.cur || (S.settings && S.me.onboarded)) ? tg.BackButton.show() : tg.BackButton.hide();
+  app.innerHTML = S.form ? form() : S.orgScr ? orgView() : S.settings ? settings() : S.cur ? detail() : main();
+  (S.form || S.orgScr || S.cur || (S.settings && S.me.onboarded)) ? tg.BackButton.show() : tg.BackButton.hide();
 }
 function goBack() {
-  if (S.cur) { S.cur = null; S.det = null; } else S.settings = false;
+  if (S.form) S.form = null;
+  else if (S.orgScr) S.orgScr = false;
+  else if (S.cur) { S.cur = null; S.det = null; }
+  else S.settings = false;
   render();
 }
 tg.BackButton.onClick(goBack);
@@ -235,6 +282,45 @@ const ACT = {
   rsvp: v => doRsvp(v),
   plus: () => { S.plus = !S.plus; const my = S.det.my && S.det.my.status; if (my === 'going' || my === 'waitlist') doRsvp('going'); else render(); },
   settings: startSettings,
+  new: () => run(async () => {
+    S.users = await api('listUsers');
+    const d = new Date(); d.setDate(d.getDate() + 1);
+    const dirs = S.me.isMain ? S.dirs : S.dirs.filter(x => S.me.directions.includes(x.id));
+    S.form = { title:'', direction: dirs.length ? dirs[0].id : '', start: key(d) + 'T19:00', end:'', place:'', placeUrl:'', price:'',
+               contact:'', description:'', capacity:'0', allowPlusOne:false, visibility:'public', allowed:new Set() };
+    render(); window.scrollTo(0, 0);
+  }),
+  edit: () => run(async () => {
+    S.users = await api('listUsers'); const e = S.det;
+    S.form = { id:e.id, title:e.title, direction:e.direction, start:e.start, end:e.end, place:e.place, placeUrl:e.placeUrl, price:e.price,
+               contact:e.contact, description:e.description, capacity:String(e.capacity), allowPlusOne:e.allowPlusOne,
+               visibility:e.visibility, allowed:new Set(e.allowedIds || []) };
+    render(); window.scrollTo(0, 0);
+  }),
+  person: v => { S.form.allowed.has(v) ? S.form.allowed.delete(v) : S.form.allowed.add(v); render(); },
+  saveEv: () => run(async () => {
+    const F = S.form;
+    const ev = await api('saveEvent', { ...F, allowedIds:[...F.allowed], capacity:parseInt(F.capacity, 10) || 0 });
+    S.form = null; S.cur = ev.id; await load(); await openDet();
+  }),
+  cancel: () => tg.showConfirm('Отменить событие? Оно останется в календаре с пометкой «Отменено».', ok => ok && run(async () => {
+    await api('cancelEvent', { id:S.cur }); await Promise.all([openDet(), load()]);
+  })),
+  orgs: () => run(async () => { S.orgScr = true; S.orgs = []; render(); await loadOrgs(); }),
+  orgrole: v => run(async () => {
+    const o = S.orgs.find(x => x.id === v);
+    await api('saveOrganizer', { telegramId:v, role:o.role === 'main' ? 'organizer' : 'main', directions:o.directions }); await loadOrgs();
+  }),
+  orgdir: v => run(async () => {
+    const [id, dir] = v.split('|'), o = S.orgs.find(x => x.id === id), ds = new Set(o.directions);
+    ds.has(dir) ? ds.delete(dir) : ds.add(dir);
+    await api('saveOrganizer', { telegramId:id, role:o.role, directions:[...ds] }); await loadOrgs();
+  }),
+  orgdel: v => tg.showConfirm('Убрать из организаторов?', ok => ok && run(async () => { await api('removeOrganizer', { telegramId:v }); await loadOrgs(); })),
+  orgadd: () => run(async () => {
+    const id = document.getElementById('newOrg').value; if (!id) return;
+    await api('saveOrganizer', { telegramId:id, role:'organizer', directions:[] }); await loadOrgs();
+  }),
   sub: v => { S.draft.subs.has(v) ? S.draft.subs.delete(v) : S.draft.subs.add(v); render(); },
   rem: v => { S.draft.rem = v; render(); },
   save: () => run(async () => {
@@ -248,8 +334,17 @@ app.addEventListener('click', e => {
   const t = e.target.closest('[data-a]');
   if (t && ACT[t.dataset.a]) ACT[t.dataset.a](t.dataset.v);
 });
+async function loadOrgs() {
+  [S.orgs, S.users] = await Promise.all([api('listOrganizers'), api('listUsers')]); render();
+}
+app.addEventListener('input', e => {
+  const f = e.target.dataset.f;
+  if (!f || !S.form) return;
+  S.form[f] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+  if (f === 'visibility') render();
+});
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && S.me && !S.settings) { load(); if (S.cur) run(openDet); }
+  if (!document.hidden && S.me && !S.settings && !S.form && !S.orgScr) { load(); if (S.cur) run(openDet); }
 });
 
 /* ---------- старт ---------- */
