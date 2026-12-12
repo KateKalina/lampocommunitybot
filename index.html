@@ -48,8 +48,8 @@ h2{margin:4px 0 8px}h4{margin:16px 0 4px}
 </head>
 <body>
 <div id="app"><p class="pad m">Загрузка…</p></div>
+<script src="config.js"></script>
 <script>
-const API_URL = 'https://script.google.com/macros/s/AKfycby3CG_JUt5nmbVjiLcMpUJRJyJR_BskTlwPtG7l-n_lYK-e768JPTe5P9PPUZpmUBo/exec';
 
 const tg = window.Telegram.WebApp; tg.ready(); tg.expand();
 const app = document.getElementById('app');
@@ -74,7 +74,7 @@ const MONN = ['Январь','Февраль','Март','Апрель','Май'
 const DOW = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
 
 const S = { me:null, dirs:[], events:[], past:[], pastLoaded:false, dir:'all', view:'list', scope:'upcoming',
-            m:new Date(), day:null, cur:null, det:null, plus:false, settings:false, draft:null, form:null, users:[], orgScr:false, orgs:[] };
+            m:new Date(), day:null, cur:null, det:null, plus:false, settings:false, draft:null, form:null, users:[], chats:[], orgScr:false, orgs:[] };
 
 async function api(action, payload = {}) {
   let r, txt;
@@ -235,6 +235,7 @@ function form() {
   <label class="row"><input type="checkbox" data-f="allowPlusOne" ${F.allowPlusOne ? 'checked' : ''}> Разрешить +1</label>
   <label class="f">Видимость<select data-f="visibility">${opt('public', 'Для всех участников')}${opt('private', 'Закрытое')}</select></label>
   ${F.visibility === 'private' ? '<h4>Кто видит событие</h4>' + S.users.map(u => `<label class="row"><input type="checkbox" data-a="person" data-v="${esc(u.id)}" ${F.allowed.has(u.id) ? 'checked' : ''}> ${esc(u.name)}${u.username ? ' @' + esc(u.username) : ''}</label>`).join('') : ''}
+  ${F.visibility === 'public' && S.chats.length ? '<h4>Опубликовать в чаты</h4><div class="m">Анонс и опрос; в каналах — только анонс, запись там через приложение.</div>' + S.chats.map(c => F.posted.includes(c.id) ? `<div class="row m">✓ ${esc(c.title)} — уже опубликовано</div>` : `<label class="row"><input type="checkbox" data-a="chat" data-v="${esc(c.id)}" ${F.chats.has(c.id) ? 'checked' : ''}> ${esc(c.title)}</label>`).join('') : ''}
   <button class="main" data-a="saveEv">Сохранить</button></div>`;
 }
 function orgView() {
@@ -283,24 +284,26 @@ const ACT = {
   plus: () => { S.plus = !S.plus; const my = S.det.my && S.det.my.status; if (my === 'going' || my === 'waitlist') doRsvp('going'); else render(); },
   settings: startSettings,
   new: () => run(async () => {
-    S.users = await api('listUsers');
+    S.users = await api('listUsers'); S.chats = await api('listChats');
     const d = new Date(); d.setDate(d.getDate() + 1);
     const dirs = S.me.isMain ? S.dirs : S.dirs.filter(x => S.me.directions.includes(x.id));
     S.form = { title:'', direction: dirs.length ? dirs[0].id : '', start: key(d) + 'T19:00', end:'', place:'', placeUrl:'', price:'',
-               contact:'', description:'', capacity:'0', allowPlusOne:false, visibility:'public', allowed:new Set() };
+               contact:'', description:'', capacity:'0', allowPlusOne:false, visibility:'public', allowed:new Set(), chats:new Set(), posted:[] };
     render(); window.scrollTo(0, 0);
   }),
   edit: () => run(async () => {
-    S.users = await api('listUsers'); const e = S.det;
+    S.users = await api('listUsers'); S.chats = await api('listChats'); const e = S.det;
     S.form = { id:e.id, title:e.title, direction:e.direction, start:e.start, end:e.end, place:e.place, placeUrl:e.placeUrl, price:e.price,
                contact:e.contact, description:e.description, capacity:String(e.capacity), allowPlusOne:e.allowPlusOne,
-               visibility:e.visibility, allowed:new Set(e.allowedIds || []) };
+               visibility:e.visibility, allowed:new Set(e.allowedIds || []), chats:new Set(), posted:e.posted || [] };
     render(); window.scrollTo(0, 0);
   }),
+  chat: v => { S.form.chats.has(v) ? S.form.chats.delete(v) : S.form.chats.add(v); render(); },
   person: v => { S.form.allowed.has(v) ? S.form.allowed.delete(v) : S.form.allowed.add(v); render(); },
   saveEv: () => run(async () => {
     const F = S.form;
-    const ev = await api('saveEvent', { ...F, allowedIds:[...F.allowed], capacity:parseInt(F.capacity, 10) || 0 });
+    const ev = await api('saveEvent', { ...F, allowedIds:[...F.allowed], chats:[...F.chats], capacity:parseInt(F.capacity, 10) || 0 });
+    if (ev.publishFailed && ev.publishFailed.length) tg.showAlert('Не удалось опубликовать в: ' + ev.publishFailed.join(', ') + '. Проверьте, что бот добавлен в чат (в канале — как администратор).');
     S.form = null; S.cur = ev.id; await load(); await openDet();
   }),
   cancel: () => tg.showConfirm('Отменить событие? Оно останется в календаре с пометкой «Отменено».', ok => ok && run(async () => {
@@ -325,6 +328,7 @@ const ACT = {
   rem: v => { S.draft.rem = v; render(); },
   save: () => run(async () => {
     await api('saveSettings', { subscriptions:[...S.draft.subs], reminders:S.draft.rem });
+    try { tg.requestWriteAccess(); } catch (e) {}
     S.me = (await api('init')).me; S.settings = false; render();
   }),
 };
@@ -349,6 +353,7 @@ document.addEventListener('visibilitychange', () => {
 
 /* ---------- старт ---------- */
 (async () => {
+  if (typeof API_URL === 'undefined') { app.innerHTML = '<p class="pad">Не найден файл config.js с адресом API.</p>'; return; }
   if (!tg.initData) { app.innerHTML = '<p class="pad">Откройте приложение через бота в Telegram.</p>'; return; }
   try {
     const i = await api('init');
