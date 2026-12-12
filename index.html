@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Календарь</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#fff);--tx:var(--tg-theme-text-color,#111);--hint:var(--tg-theme-hint-color,#707579);--link:var(--tg-theme-link-color,#2481cc);--btn:var(--tg-theme-button-color,#2481cc);--btx:var(--tg-theme-button-text-color,#fff);--sec:var(--tg-theme-secondary-bg-color,#f1f1f4)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 -apple-system,system-ui,Roboto,sans-serif;padding-bottom:env(safe-area-inset-bottom)}
+a{color:var(--link);text-decoration:none}
+h2{margin:4px 0 8px}h4{margin:16px 0 4px}
+.pad{padding:12px 16px}.m{color:var(--hint);font-size:13px}
+.bar{display:flex;gap:8px;align-items:center;padding:10px 12px;position:sticky;top:0;background:var(--bg);z-index:5}
+.tabs{display:flex;flex:1;background:var(--sec);border-radius:10px;padding:2px}
+.tabs button{flex:1;border:0;background:none;color:var(--tx);padding:7px;border-radius:8px;font:inherit}
+.tabs .on{background:var(--bg);font-weight:600}
+.ic{border:0;background:var(--sec);color:var(--tx);border-radius:10px;width:36px;height:34px;font-size:17px}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:0 12px 8px;scrollbar-width:none}
+.chip{flex:none;border:0;border-radius:16px;padding:6px 12px;background:var(--sec);color:var(--tx);font:inherit}
+.chip.on{background:var(--btn);color:var(--btx)}
+.card{background:var(--sec);border-radius:12px;padding:12px;margin:0 12px 10px;cursor:pointer}
+.card.x{opacity:.55}
+.tag{font-size:12px;color:var(--hint)}
+.t{font-weight:600;font-size:16px;margin:2px 0}
+.b{display:inline-block;font-size:12px;padding:2px 8px;border-radius:10px;background:var(--btn);color:var(--btx);margin-top:6px}
+.b.w{background:#e8a317}.b.q{background:var(--hint)}
+.rs{display:flex;gap:6px;margin:12px 0}
+.rs button{flex:1;border:0;border-radius:10px;padding:11px 4px;background:var(--sec);color:var(--tx);font:inherit}
+.rs .on{background:var(--btn);color:var(--btx)}
+.desc{white-space:pre-wrap}
+.row{display:flex;gap:10px;align-items:center;padding:8px 0}
+.main{width:100%;border:0;border-radius:10px;padding:12px;margin-top:16px;background:var(--btn);color:var(--btx);font:inherit;font-weight:600}
+.lnk{display:block;text-align:center;padding:10px;color:var(--link);cursor:pointer}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;padding:0 12px}
+.cal div{text-align:center;padding:8px 0;border-radius:8px;position:relative;min-height:38px}
+.cal .h{color:var(--hint);font-size:12px;min-height:0;padding:2px 0}
+.cal .d{cursor:pointer}
+.cal .today{font-weight:700;color:var(--link)}
+.cal .sel{background:var(--btn);color:var(--btx)}
+.cal .has::after{content:'';position:absolute;bottom:4px;left:50%;width:5px;height:5px;margin-left:-2.5px;border-radius:50%;background:var(--link)}
+.cal .sel.has::after{background:var(--btx)}
+.mh{display:flex;justify-content:space-between;align-items:center;padding:4px 12px 8px;font-weight:600}
+</style>
+</head>
+<body>
+<div id="app"><p class="pad m">Загрузка…</p></div>
+<script>
+const API_URL = 'ВСТАВЬТЕ_URL_WEB_APP_ИЗ_APPS_SCRIPT';
+
+const tg = window.Telegram.WebApp; tg.ready(); tg.expand();
+const app = document.getElementById('app');
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ERR = {
+  not_member: 'Приложение доступно только участникам сообщества.',
+  event_over: 'Событие уже прошло.',
+  not_found: 'Событие недоступно.',
+  expired: 'Сессия устарела — закройте и откройте приложение заново.',
+  bad_signature: 'Откройте приложение через бота в Telegram.',
+};
+const MON = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
+const MONN = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
+const DOW = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+
+const S = { me:null, dirs:[], events:[], past:[], pastLoaded:false, dir:'all', view:'list', scope:'upcoming',
+            m:new Date(), day:null, cur:null, det:null, plus:false, settings:false, draft:null };
+
+async function api(action, payload = {}) {
+  const r = await fetch(API_URL, { method:'POST', headers:{'Content-Type':'text/plain'},
+    body: JSON.stringify({ action, initData: tg.initData, payload }) });
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error);
+  return j.data;
+}
+async function run(fn) {
+  try { await fn(); } catch (e) { tg.showAlert(ERR[e.message] || 'Ошибка: ' + e.message); }
+}
+
+/* ---------- даты ---------- */
+const key = d => d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+const pd = s => ({ y:+s.slice(0,4), m:+s.slice(5,7), d:+s.slice(8,10), t:s.slice(11,16) });
+const dow = a => (new Date(a.y, a.m-1, a.d).getDay() + 6) % 7;
+function fmtRange(e) {
+  const a = pd(e.start);
+  let s = `${a.d} ${MON[a.m-1]}, ${DOW[dow(a)]} · ${a.t}`;
+  if (e.end) {
+    const b = pd(e.end);
+    s = e.end.slice(0,10) === e.start.slice(0,10) ? s + '–' + b.t : `${a.d} ${MON[a.m-1]} ${a.t} — ${b.d} ${MON[b.m-1]} ${b.t}`;
+  }
+  return s;
+}
+function daysOf(e) {
+  const out = [], end = new Date((e.end || e.start).slice(0,10) + 'T00:00:00');
+  let d = new Date(e.start.slice(0,10) + 'T00:00:00');
+  for (let i = 0; i < 40 && d <= end; i++) { out.push(key(d)); d.setDate(d.getDate() + 1); }
+  return out;
+}
+
+/* ---------- данные ---------- */
+const dName = id => (S.dirs.find(d => d.id === id) || {}).name || id;
+const flt = a => a.filter(e => S.dir === 'all' || e.direction === S.dir);
+async function load() {
+  S.events = await api('getEvents', {});
+  if (S.pastLoaded) S.past = await api('getEvents', { scope:'past' });
+  render();
+}
+async function ensurePast() {
+  if (!S.pastLoaded) { S.past = await api('getEvents', { scope:'past' }); S.pastLoaded = true; }
+}
+async function openDet() {
+  S.det = await api('getEvent', { id:S.cur });
+  S.plus = !!(S.det.my && S.det.my.plusOne);
+  render();
+}
+
+/* ---------- отображение ---------- */
+const seats = e => (e.capacity ? `${e.seatsTaken}/${e.capacity} мест` : `идут: ${e.going}`) + (e.waitlist ? ` · очередь: ${e.waitlist}` : '');
+function badges(e) {
+  let h = '';
+  if (e.status === 'cancelled') h += '<span class="b q">Отменено</span>';
+  else if (e.my) {
+    const m = { going:['Вы идёте',''], maybe:['Возможно идёте','w'], waitlist:['В очереди','w'] }[e.my.status];
+    if (m) h += `<span class="b ${m[1]}">${m[0]}</span>`;
+  }
+  return h + ` <span class="m">${seats(e)}</span>`;
+}
+const card = e => `<div class="card ${e.status === 'cancelled' ? 'x' : ''}" data-a="open" data-v="${esc(e.id)}">
+  <div class="tag">${esc(dName(e.direction))}${e.visibility === 'private' ? ' · 🔒 закрытое' : ''}</div>
+  <div class="t">${esc(e.title)}</div>
+  <div class="m">${fmtRange(e)}${e.place ? ' · ' + esc(e.place) : ''}</div>${badges(e)}</div>`;
+
+function listView() {
+  const src = flt(S.scope === 'past' ? S.past : S.events);
+  const body = src.length ? src.map(card).join('') : '<p class="pad m">Событий пока нет.</p>';
+  const sw = S.scope === 'past' ? 'Показать предстоящие' : 'Показать прошедшие';
+  return body + `<div class="lnk" data-a="scope">${sw}</div>`;
+}
+
+function monthView() {
+  const y = S.m.getFullYear(), mo = S.m.getMonth();
+  const off = (new Date(y, mo, 1).getDay() + 6) % 7, n = new Date(y, mo + 1, 0).getDate();
+  const by = {};
+  flt(S.events.concat(S.past)).forEach(e => daysOf(e).forEach(k => (by[k] = by[k] || []).push(e)));
+  const today = key(new Date());
+  let c = DOW.map(d => `<div class="h">${d}</div>`).join('') + '<div></div>'.repeat(off);
+  for (let d = 1; d <= n; d++) {
+    const k = y + '-' + String(mo+1).padStart(2,'0') + '-' + String(d).padStart(2,'0');
+    c += `<div class="d ${by[k] ? 'has' : ''} ${k === today ? 'today' : ''} ${k === S.day ? 'sel' : ''}" data-a="day" data-v="${k}">${d}</div>`;
+  }
+  const list = S.day ? (by[S.day] ? by[S.day].map(card).join('') : '<p class="pad m">В этот день событий нет.</p>') : '';
+  return `<div class="mh"><button class="ic" data-a="mon" data-v="-1">‹</button>${MONN[mo]} ${y}<button class="ic" data-a="mon" data-v="1">›</button></div>
+    <div class="cal">${c}</div><div style="height:12px"></div>${list}`;
+}
+
+function main() {
+  const tabs = `<div class="bar"><div class="tabs">
+    <button class="${S.view === 'list' ? 'on' : ''}" data-a="tab" data-v="list">Список</button>
+    <button class="${S.view === 'month' ? 'on' : ''}" data-a="tab" data-v="month">Календарь</button></div>
+    <button class="ic" data-a="settings">⚙</button></div>`;
+  const chips = '<div class="chips">' + [['all','Все'], ...S.dirs.map(d => [d.id, d.name])]
+    .map(([id, n]) => `<button class="chip ${S.dir === id ? 'on' : ''}" data-a="dir" data-v="${esc(id)}">${esc(n)}</button>`).join('') + '</div>';
+  return tabs + chips + (S.view === 'list' ? listView() : monthView());
+}
+
+function detail() {
+  const e = S.det;
+  if (!e) return '<p class="pad m">Загрузка…</p>';
+  const my = e.my && e.my.status;
+  const ct = /^@\w{3,}$/.test(e.contact) ? `<a href="https://t.me/${esc(e.contact.slice(1))}">${esc(e.contact)}</a>` : esc(e.contact);
+  let h = `<div class="pad"><div class="tag">${esc(dName(e.direction))}${e.visibility === 'private' ? ' · 🔒 закрытое' : ''}</div>
+    <h2>${esc(e.title)}</h2><div>📅 ${fmtRange(e)}</div>`;
+  if (e.place) h += `<div>📍 ${e.placeUrl ? `<a href="${esc(e.placeUrl)}">${esc(e.place)}</a>` : esc(e.place)}</div>`;
+  if (e.price) h += `<div>💰 ${esc(e.price)}</div>`;
+  if (e.contact) h += `<div>👤 ${ct}</div>`;
+  if (e.description) h += `<p class="desc">${esc(e.description)}</p>`;
+  h += `<div class="m">${seats(e)}</div>`;
+  if (e.status === 'cancelled') h += '<p><b>Событие отменено</b></p>';
+  else if (e.over) h += '<p class="m">Событие уже прошло</p>';
+  else {
+    h += '<div class="rs">' + [['going','Иду'],['maybe','Возможно'],['no','Не иду']]
+      .map(([s, n]) => `<button class="${my === s || (s === 'going' && my === 'waitlist') ? 'on' : ''}" data-a="rsvp" data-v="${s}">${n}</button>`).join('') + '</div>';
+    if (e.allowPlusOne) h += `<label class="row"><input type="checkbox" data-a="plus" ${S.plus ? 'checked' : ''}> Приду с +1</label>`;
+    if (my === 'waitlist') h += '<p class="m">Мест нет — вы в листе ожидания.</p>';
+  }
+  const grp = (s, t) => {
+    const l = (e.participants || []).filter(p => p.status === s);
+    return l.length ? `<h4>${t} (${l.length})</h4><div>` + l.map(p =>
+      (p.username ? `<a href="https://t.me/${esc(p.username)}">${esc(p.name)}</a>` : esc(p.name)) + (p.plusOne ? ' +1' : '')).join(', ') + '</div>' : '';
+  };
+  return h + grp('going','Идут') + grp('maybe','Возможно') + grp('waitlist','Лист ожидания') + '</div>';
+}
+
+function settings() {
+  const D = S.draft;
+  return `<div class="pad"><h2>${S.me.onboarded ? 'Настройки' : 'Добро пожаловать!'}</h2>
+    <p class="m">Выберите направления, о которых хотите получать уведомления. В календаре в любом случае видны все события.</p>
+    ${S.dirs.map(d => `<label class="row"><input type="checkbox" data-a="sub" data-v="${esc(d.id)}" ${D.subs.has(d.id) ? 'checked' : ''}> ${esc(d.name)}</label>`).join('')}
+    <h4>Напоминания</h4>
+    ${[['none','Не напоминать'],['day','За сутки'],['hour','За час'],['both','За сутки и за час']]
+      .map(([v, n]) => `<label class="row"><input type="radio" name="r" data-a="rem" data-v="${v}" ${D.rem === v ? 'checked' : ''}> ${n}</label>`).join('')}
+    <button class="main" data-a="save">Сохранить</button></div>`;
+}
+
+function render() {
+  app.innerHTML = S.settings ? settings() : S.cur ? detail() : main();
+  (S.cur || (S.settings && S.me.onboarded)) ? tg.BackButton.show() : tg.BackButton.hide();
+}
+function goBack() {
+  if (S.cur) { S.cur = null; S.det = null; } else S.settings = false;
+  render();
+}
+tg.BackButton.onClick(goBack);
+
+/* ---------- действия ---------- */
+function startSettings() {
+  S.draft = { subs: new Set(S.me.subscriptions), rem: S.me.reminders || 'none' };
+  S.settings = true; render();
+}
+async function doRsvp(status) {
+  await run(async () => {
+    const r = await api('rsvp', { eventId:S.cur, status, plusOne:S.plus && status === 'going' });
+    if (r.note === 'waitlisted') tg.showAlert('Мест нет — вы в листе ожидания. Если место освободится, вы автоматически окажетесь в списке идущих.');
+    if (r.note === 'plus_one_no_room') tg.showAlert('Для +1 мест нет — запись без +1 сохранена.');
+    await Promise.all([openDet(), load()]);
+  });
+}
+const ACT = {
+  tab: async v => { S.view = v; if (v === 'month') await run(ensurePast); render(); },
+  dir: v => { S.dir = v; render(); },
+  scope: async () => { S.scope = S.scope === 'past' ? 'upcoming' : 'past'; if (S.scope === 'past') await run(ensurePast); render(); },
+  open: v => { S.cur = v; S.det = null; render(); window.scrollTo(0, 0); run(openDet); },
+  day: v => { S.day = S.day === v ? null : v; render(); },
+  mon: v => { S.m = new Date(S.m.getFullYear(), S.m.getMonth() + (+v), 1); S.day = null; render(); },
+  rsvp: v => doRsvp(v),
+  plus: () => { S.plus = !S.plus; const my = S.det.my && S.det.my.status; if (my === 'going' || my === 'waitlist') doRsvp('going'); else render(); },
+  settings: startSettings,
+  sub: v => { S.draft.subs.has(v) ? S.draft.subs.delete(v) : S.draft.subs.add(v); render(); },
+  rem: v => { S.draft.rem = v; render(); },
+  save: () => run(async () => {
+    await api('saveSettings', { subscriptions:[...S.draft.subs], reminders:S.draft.rem });
+    S.me = (await api('init')).me; S.settings = false; render();
+  }),
+};
+app.addEventListener('click', e => {
+  const l = e.target.closest('a[href]');
+  if (l) { e.preventDefault(); tg.openLink(l.href); return; }
+  const t = e.target.closest('[data-a]');
+  if (t && ACT[t.dataset.a]) ACT[t.dataset.a](t.dataset.v);
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && S.me && !S.settings) { load(); if (S.cur) run(openDet); }
+});
+
+/* ---------- старт ---------- */
+(async () => {
+  if (!tg.initData) { app.innerHTML = '<p class="pad">Откройте приложение через бота в Telegram.</p>'; return; }
+  try {
+    const i = await api('init');
+    S.me = i.me; S.dirs = i.directions;
+    S.events = await api('getEvents', {});
+    if (!S.me.onboarded) { startSettings(); return; }
+    const sp = tg.initDataUnsafe.start_param;
+    if (sp && sp.indexOf('e_') === 0) { S.cur = sp.slice(2); render(); run(openDet); } else render();
+  } catch (e) {
+    app.innerHTML = `<p class="pad">${esc(ERR[e.message] || 'Не удалось загрузить: ' + e.message)}</p>`;
+  }
+})();
+</script>
+</body>
+</html>
